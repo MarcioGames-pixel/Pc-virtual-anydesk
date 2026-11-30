@@ -89,7 +89,7 @@ jobs:
 
             curl -fL --retry 3 \
               -o android404.7z \
-              "https://download942.mediafire.com/0l2nvu8oa9qgrfWhUxY_jVTDLpSqgb6o8KGZz7JnkfuddgHFtjgYCCkvc7yBDHryOl1-uo0NVvdxya9s-HKFW9C7sZFhf2LwtrwxkBtGs0gAMnD11Mc5KkaVjUNr30wWUThARnKOdZTqrwQm-YnRUjiuLulGK2JXHzG7pN7OWKZA/3wnrmeonk0067xo/Android4.0.4ptbr500GB.7z"
+              "https://download2271.mediafire.com/slw3b9ra5q7goR3Cf9Qoumctppp-vQAe0c6rJMztE8Ddj2_DbHs1VBoZw8BFV4nasM5WnRfhKyG7tZfAssWCi3j7F02k113uE-fXMBoYxNdueeUIXtNFfV8Ga9ZiK5NFJGJX3JNJ-kdrYa501GpEHM4ihy6Dnj2bL-rkMcDVhkVa/3wnrmeonk0067xo/Android4.0.4ptbr500GB.7z"
 
             7z t android404.7z
 
