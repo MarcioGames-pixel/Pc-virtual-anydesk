@@ -163,8 +163,8 @@ jobs:
             -device piix3-usb-uhci,id=uhci \
             -device usb-tablet,bus=uhci.0 \
             -device usb-kbd,bus=uhci.0 \
-            -device e1000,netdev=net0 \
             -netdev user,id=net0,dns=8.8.8.8,hostfwd=tcp:127.0.0.1:5555-:5555 \
+            -device rtl8139,netdev=net0 \
             -audiodev pa,id=audio0,server=127.0.0.1 \
             -device AC97,audiodev=audio0 \
             -drive file=android404.qcow2,format=qcow2,if=ide \
