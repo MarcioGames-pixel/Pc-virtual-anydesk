@@ -108,15 +108,18 @@ jobs:
             fi
 
             qemu-img info "$VHD"
-
             df -h .
 
             qemu-img convert \
               -p \
-              -f vpc \
+              -f qcow2 \
               -O qcow2 \
               "$VHD" \
               android404.qcow2
+
+            echo "Verificando disco convertido..."
+            qemu-img check android404.qcow2
+            qemu-img info android404.qcow2
           fi
 
           qemu-img info android404.qcow2
