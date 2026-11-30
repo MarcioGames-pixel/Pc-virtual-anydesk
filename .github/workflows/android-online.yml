@@ -1,0 +1,491 @@
+
+name: Android 4.0.4 PT-BR Online
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    - cron: '0 12 * * *'
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: android-online-pages
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+      
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            qemu-system-x86 \
+            qemu-utils \
+            p7zip-full \
+            curl \
+            wget \
+            pulseaudio \
+            pulseaudio-utils \
+            novnc \
+            websockify
+
+      - name: Instalar Cloudflare Tunnel
+        run: |
+          sudo wget -q \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -O /usr/local/bin/cloudflared
+
+          sudo chmod +x /usr/local/bin/cloudflared
+
+          cloudflared --version
+
+      - name: Recuperar QCOW2 anterior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREVIOUS_RUN=$(gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow android-online.yml \
+            --status completed \
+            --limit 20 \
+            --json databaseId,conclusion \
+            --jq '[.[] | select(.conclusion=="success")][0].databaseId // empty')
+
+          if [ -n "$PREVIOUS_RUN" ]; then
+            mkdir -p previous
+
+            if gh run download "$PREVIOUS_RUN" \
+              --repo "$GITHUB_REPOSITORY" \
+              --name Android-4.0.4-QCOW2 \
+              --dir previous; then
+
+              if [ -f previous/android404.qcow2 ]; then
+                cp previous/android404.qcow2 android404.qcow2
+                echo "Disco anterior recuperado."
+              fi
+            fi
+          fi
+
+      - name: Baixar Android 4.0.4 PT-BR
+        if: ${{ success() }}
+        run: |
+          if [ ! -f android404.qcow2 ]; then
+            echo "Baixando imagem..."
+
+            curl -fL --retry 3 \
+              -o android404.7z \
+              "https://download942.mediafire.com/0l2nvu8oa9qgrfWhUxY_jVTDLpSqgb6o8KGZz7JnkfuddgHFtjgYCCkvc7yBDHryOl1-uo0NVvdxya9s-HKFW9C7sZFhf2LwtrwxkBtGs0gAMnD11Mc5KkaVjUNr30wWUThARnKOdZTqrwQm-YnRUjiuLulGK2JXHzG7pN7OWKZA/3wnrmeonk0067xo/Android4.0.4ptbr500GB.7z"
+
+            7z t android404.7z
+
+            mkdir -p extracted
+
+            7z e android404.7z \
+              -oextracted \
+              Android4.0.4ptbr.vhd \
+              -y
+
+            VHD="extracted/Android4.0.4ptbr.vhd"
+
+            if [ ! -f "$VHD" ]; then
+              echo "VHD nao encontrado."
+              exit 1
+            fi
+
+            qemu-img info "$VHD"
+
+            df -h .
+
+            qemu-img convert \
+              -p \
+              -f vpc \
+              -O qcow2 \
+              "$VHD" \
+              android404.qcow2
+          fi
+
+          qemu-img info android404.qcow2
+
+      - name: Verificar KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+
+      - name: Iniciar PulseAudio
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/runtime-runner
+
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+
+          pulseaudio --kill || true
+
+          pulseaudio \
+            --daemonize=yes \
+            --exit-idle-time=-1 \
+            --load="module-null-sink sink_name=virtual" \
+            --load="module-native-protocol-tcp auth-anonymous=1"
+
+          sleep 5
+
+          export PULSE_SERVER=127.0.0.1
+          pactl info
+
+      - name: Iniciar Android 4.0.4
+        run: |
+          export PULSE_SERVER=127.0.0.1
+
+          nohup qemu-system-i386 \
+            -M pc,acpi=on \
+            -cpu core2duo \
+            -accel kvm \
+            -smp 2 \
+            -m 2048M \
+            -vga vmware \
+            -device piix3-usb-uhci,id=uhci \
+            -device usb-tablet,bus=uhci.0 \
+            -device usb-kbd,bus=uhci.0 \
+            -device e1000,netdev=net0 \
+            -netdev user,id=net0,dns=8.8.8.8,hostfwd=tcp:127.0.0.1:5555-:5555 \
+            -audiodev pa,id=audio0,server=127.0.0.1 \
+            -device AC97,audiodev=audio0 \
+            -drive file=android404.qcow2,format=qcow2,if=ide \
+            -boot c \
+            -vnc 127.0.0.1:1 \
+            -monitor none \
+            -name "Android 4.0.4 PT-BR" \
+            > qemu.log 2>&1 &
+
+          echo $! > qemu.pid
+
+          sleep 20
+
+          cat qemu.log
+
+          kill -0 "$(cat qemu.pid)"
+
+      - name: Iniciar noVNC
+        run: |
+          mkdir -p /tmp/android-online
+
+          nohup websockify \
+            --web=/usr/share/novnc \
+            6080 \
+            127.0.0.1:5901 \
+            > novnc.log 2>&1 &
+
+          echo $! > novnc.pid
+
+          sleep 5
+
+          kill -0 "$(cat novnc.pid)"
+
+      - name: Iniciar HTTPS Tunnel
+        run: |
+          nohup cloudflared tunnel \
+            --url http://127.0.0.1:6080 \
+            --no-autoupdate \
+            > cloudflared.log 2>&1 &
+
+          echo $! > cloudflared.pid
+
+          for i in $(seq 1 60); do
+            TUNNEL_URL=$(grep -oE \
+              'https://[-a-zA-Z0-9]+\.trycloudflare\.com' \
+              cloudflared.log | head -n 1 || true)
+
+            if [ -n "$TUNNEL_URL" ]; then
+              break
+            fi
+
+            sleep 2
+          done
+
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "Tunnel HTTPS nao iniciou."
+            cat cloudflared.log
+            exit 1
+          fi
+
+          echo "TUNNEL_URL=$TUNNEL_URL" >> "$GITHUB_ENV"
+
+          echo "Tunnel HTTPS: $TUNNEL_URL"
+
+      - name: Criar projeto HTML
+        run: |
+          mkdir -p public
+
+          cat > public/index.html <<HTML
+          <!DOCTYPE html>
+          <html lang="pt-BR">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="theme-color" content="#172554">
+
+            <title>Android 4.0.4 Online</title>
+
+            <style>
+              * { box-sizing: border-box; }
+
+              body {
+                margin: 0;
+                background: #101827;
+                color: white;
+                font-family: Arial, sans-serif;
+              }
+
+              header {
+                padding: 18px;
+                background: #172554;
+              }
+
+              header h1 {
+                margin: 0;
+                font-size: 22px;
+              }
+
+              header p {
+                color: #cbd5e1;
+                font-size: 13px;
+              }
+
+              .status {
+                color: #86efac;
+                font-size: 13px;
+              }
+
+              main {
+                padding: 12px;
+              }
+
+              .toolbar {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                margin-bottom: 12px;
+              }
+
+              button {
+                padding: 11px 15px;
+                background: #2563eb;
+                color: white;
+                border: 0;
+                border-radius: 6px;
+                cursor: pointer;
+              }
+
+              .screen {
+                width: 100%;
+                height: calc(100vh - 175px);
+                min-height: 350px;
+                background: black;
+                border: 1px solid #334155;
+                border-radius: 8px;
+                overflow: hidden;
+              }
+
+              iframe {
+                width: 100%;
+                height: 100%;
+                border: 0;
+              }
+
+              footer {
+                padding: 15px;
+                text-align: center;
+                color: #94a3b8;
+                font-size: 12px;
+              }
+
+              @media(max-width:600px) {
+                .screen {
+                  height: calc(100dvh - 190px);
+                }
+              }
+            </style>
+          </head>
+
+          <body>
+            <header>
+              <h1>Android 4.0.4 PT-BR</h1>
+              <p>Android Online - Virtual Machine</p>
+              <span class="status">● Android iniciado</span>
+            </header>
+
+            <main>
+              <div class="toolbar">
+                <button onclick="reconnect()">Reconectar</button>
+                <button onclick="fullscreen()">Tela cheia</button>
+              </div>
+
+              <div class="screen" id="screen">
+                <iframe
+                  id="android"
+                  src="${TUNNEL_URL}/vnc.html?autoconnect=true&resize=scale"
+                  allow="fullscreen"
+                  allowfullscreen>
+                </iframe>
+              </div>
+            </main>
+
+            <footer>
+              Android 4.0.4 PT-BR<br>
+              QEMU + KVM + noVNC<br>
+              Sessão temporária de até 6 horas
+            </footer>
+
+            <script>
+              const tunnel = "${TUNNEL_URL}";
+
+              function reconnect() {
+                document.getElementById("android").src =
+                  tunnel + "/vnc.html?autoconnect=true&resize=scale";
+              }
+
+              function fullscreen() {
+                document.getElementById("screen").requestFullscreen();
+              }
+            </script>
+          </body>
+          </html>
+          HTML
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Publicar site online
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Implantar GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Mostrar endereco do projeto
+        run: |
+          echo "================================"
+          echo "ANDROID 4.0.4 ONLINE"
+          echo "================================"
+          echo "Site: ${{ steps.deployment.outputs.page_url }}"
+          echo "Tunnel: $TUNNEL_URL"
+          echo "================================"
+
+      - name: Manter Android ligado por 5h50
+        run: |
+          sleep 21000
+
+      - name: Finalizar Android
+        if: always()
+        run: |
+          if [ -f qemu.pid ]; then
+            kill "$(cat qemu.pid)" || true
+          fi
+
+          if [ -f novnc.pid ]; then
+            kill "$(cat novnc.pid)" || true
+          fi
+
+          if [ -f cloudflared.pid ]; then
+            kill "$(cat cloudflared.pid)" || true
+          fi
+
+          killall qemu-system-i386 || true
+          killall cloudflared || true
+          pulseaudio --kill || true
+
+      - name: Verificar QCOW2
+        if: always()
+        run: |
+          if [ -f android404.qcow2 ]; then
+            qemu-img check android404.qcow2 || true
+            qemu-img info android404.qcow2
+            ls -lh android404.qcow2
+          fi
+
+      - name: Salvar QCOW2
+        if: always() && hashFiles('android404.qcow2') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-4.0.4-QCOW2
+          path: android404.qcow2
+          retention-days: 7
+          compression-level: 0
+
+  offline:
+    needs: android
+    if: always() && needs.android.result == 'success'
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+      
+    steps:
+      - name: Criar pagina offline
+        run: |
+          mkdir -p public
+
+          cat > public/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html lang="pt-BR">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Android 4.0.4 - Offline</title>
+            <style>
+              body {
+                background: #101827;
+                color: white;
+                font-family: Arial, sans-serif;
+                text-align: center;
+                padding: 60px 15px;
+              }
+              .box {
+                max-width: 500px;
+                margin: auto;
+                padding: 30px;
+                background: #1e293b;
+                border-radius: 12px;
+              }
+              p { color: #cbd5e1; }
+            </style>
+          </head>
+          <body>
+            <div class="box">
+              <h1>Android 4.0.4 PT-BR</h1>
+              <h2>● Sessao offline</h2>
+              <p>O Android virtual nao esta em execucao neste momento.</p>
+              <p>Aguarde a proxima inicializacao programada.</p>
+            </div>
+          </body>
+          </html>
+          HTML
+
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
+
+      - name: Preparar pagina offline
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Publicar pagina offline
+        uses: actions/deploy-pages@v4
+        
