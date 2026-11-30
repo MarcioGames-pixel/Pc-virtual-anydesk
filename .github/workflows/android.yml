@@ -1,38 +1,269 @@
-name: Emulador Android 4.0 (Ice Cream Sandwich)
-on: workflow_dispatch
+
+name: Android 4.0.4 PT-BR VNC noVNC ADB
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
-  rodar-android-40:
-    runs-on: ubuntu-latest # O Linux é obrigatório para emulação com aceleração gráfica
+  android-404:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
 
     steps:
-      - name: Code Checkout
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configurar ambiente Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Ativar Aceleração KVM
+      - name: Dependencias
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          sudo apt update
+          sudo apt install -y \
+            qemu-system-x86 \
+            qemu-utils \
+            wget \
+            curl \
+            p7zip-full \
+            pulseaudio \
+            pulseaudio-utils \
+            novnc \
+            websockify
 
-      - name: Instalar e Ligar o Android 4.0
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Recuperar QCOW2 anterior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREVIOUS_RUN=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --workflow "${{ github.workflow }}" \
+            --status completed \
+            --limit 10 \
+            --json databaseId,conclusion \
+            --jq '[.[] | select(.conclusion=="success")][0].databaseId // empty')
+
+          if [ -n "$PREVIOUS_RUN" ]; then
+            mkdir -p previous
+
+            if gh run download "$PREVIOUS_RUN" \
+              --repo "${{ github.repository }}" \
+              --name Android-4.0.4-QCOW2 \
+              --dir previous; then
+
+              if [ -f previous/android404.qcow2 ]; then
+                cp previous/android404.qcow2 android404.qcow2
+                echo "Disco anterior recuperado."
+              fi
+            fi
+          fi
+
+      - name: Baixar e extrair Android 4.0.4
+        if: ${{ success() }}
+        run: |
+          if [ ! -f android404.qcow2 ]; then
+
+            echo "Baixando imagem Android 4.0.4 PT-BR..."
+
+            curl -fL --retry 3 \
+              -o android404.7z \
+              "https://download942.mediafire.com/0l2nvu8oa9qgrfWhUxY_jVTDLpSqgb6o8KGZz7JnkfuddgHFtjgYCCkvc7yBDHryOl1-uo0NVvdxya9s-HKFW9C7sZFhf2LwtrwxkBtGs0gAMnD11Mc5KkaVjUNr30wWUThARnKOdZTqrwQm-YnRUjiuLulGK2JXHzG7pN7OWKZA/3wnrmeonk0067xo/Android4.0.4ptbr500GB.7z"
+
+            echo "Verificando arquivo..."
+            7z t android404.7z
+
+            mkdir -p extracted
+
+            7z e android404.7z \
+              -oextracted \
+              Android4.0.4ptbr.vhd \
+              -y
+
+            VHD="extracted/Android4.0.4ptbr.vhd"
+
+            if [ ! -f "$VHD" ]; then
+              echo "ERRO: VHD não encontrado."
+              exit 1
+            fi
+
+            echo "Informacoes do VHD:"
+            qemu-img info "$VHD"
+
+            echo "Espaco disponivel:"
+            df -h .
+
+            echo "Convertendo VHD para QCOW2..."
+
+            qemu-img convert \
+              -p \
+              -f vpc \
+              -O qcow2 \
+              "$VHD" \
+              android404.qcow2
+
+            qemu-img info android404.qcow2
+
+          else
+            echo "Usando QCOW2 persistente."
+          fi
+
+      - name: Verificar KVM
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "KVM nao esta disponivel."
+            exit 1
+          fi
+
+          sudo chmod 666 /dev/kvm
+          ls -l /dev/kvm
+
+      - name: Configurar PulseAudio
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/runtime-runner
+
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+
+          pulseaudio --kill || true
+
+          pulseaudio \
+            --daemonize=yes \
+            --exit-idle-time=-1 \
+            --load="module-null-sink sink_name=virtual" \
+            --load="module-native-protocol-tcp auth-anonymous=1"
+
+          sleep 5
+
+          export PULSE_SERVER=127.0.0.1
+
+          pactl info
+
+      - name: Iniciar Android 4.0.4
+        run: |
+          export PULSE_SERVER=127.0.0.1
+
+          nohup qemu-system-i386 \
+            -M pc,acpi=on \
+            -cpu core2duo \
+            -accel kvm \
+            -smp 2 \
+            -m 2048M \
+            -vga vmware \
+            -device usb-ehci \
+            -device usb-tablet \
+            -device usb-kbd \
+            -device e1000,netdev=net0 \
+            -netdev user,id=net0,dns=8.8.8.8,hostfwd=tcp::5555-:5555 \
+            -audiodev pa,id=audio0,server=127.0.0.1 \
+            -device AC97,audiodev=audio0 \
+            -drive file=android404.qcow2,format=qcow2,if=ide \
+            -boot c \
+            -vnc :1 \
+            -monitor none \
+            -name "Android 4.0.4 PT-BR" \
+            > qemu.log 2>&1 &
+
+          echo $! > qemu.pid
+
+          sleep 20
+
+          cat qemu.log
+
+          kill -0 "$(cat qemu.pid)"
+
+      - name: Instalar Bore
+        run: |
+          wget -q \
+            https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz
+
+          tar -xf bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz
+          chmod +x bore
+
+      - name: Tunel ADB
+        run: |
+          nohup ./bore \
+            local 5555 \
+            --to bore.pub \
+            --port 5555 \
+            > adb-bore.log 2>&1 &
+
+      - name: Tunel VNC
+        run: |
+          nohup ./bore \
+            local 5901 \
+            --to bore.pub \
+            --port 5901 \
+            > vnc-bore.log 2>&1 &
+
+      - name: Iniciar noVNC
+        run: |
+          nohup websockify \
+            --web=/usr/share/novnc \
+            6080 \
+            127.0.0.1:5901 \
+            > novnc.log 2>&1 &
+
+          echo $! > novnc.pid
+
+          sleep 5
+
+          kill -0 "$(cat novnc.pid)"
+
+      - name: Tunel noVNC
+        run: |
+          nohup ./bore \
+            local 6080 \
+            --to bore.pub \
+            --port 6080 \
+            > novnc-bore.log 2>&1 &
+
+          sleep 10
+
+          echo "=================================="
+          echo "ANDROID 4.0.4 PT-BR"
+          echo "=================================="
+          echo ""
+          echo "noVNC:"
+          echo "http://bore.pub:6080/vnc.html"
+          echo ""
+          echo "VNC:"
+          echo "bore.pub:5901"
+          echo ""
+          echo "ADB:"
+          echo "adb connect bore.pub:5555"
+          echo ""
+          echo "=================================="
+
+      - name: Manter Android ligado
+        run: |
+          sleep 20000
+
+      - name: Finalizar QEMU
+        if: always()
+        run: |
+          if [ -f qemu.pid ]; then
+            kill "$(cat qemu.pid)" || true
+          fi
+
+          killall qemu-system-i386 || true
+          killall bore || true
+          pulseaudio --kill || true
+
+      - name: Verificar QCOW2
+        if: always()
+        run: |
+          if [ -f android404.qcow2 ]; then
+            qemu-img check android404.qcow2 || true
+            qemu-img info android404.qcow2
+            ls -lh android404.qcow2
+          fi
+
+      - name: Salvar Android 4.0.4
+        if: always() && hashFiles('android404.qcow2') != ''
+        uses: actions/upload-artifact@v4
         with:
-          api-level: 15       # <- Define estritamente a versão estável do Android 4.0.3
-          target: default     # Usa a imagem limpa e mais leve do sistema (AOSP)
-          arch: x86           # Arquitetura correta para emuladores antigos em PCs de 64-bits
+          name: Android-4.0.4-QCOW2
+          path: android404.qcow2
+          retention-days: 7
+          compression-level: 0
           
-          script: |
-            echo "Aguardando o Android 4.0 inicializar..."
-            
-            # Comando ADB para ler a versão real que subiu na máquina do GitHub
-            $ANDROID_HOME/platform-tools/adb shell getprop ro.build.version.release
-            
-            echo "Sucesso! O sistema Android antigo está operando em segundo plano."
-            
