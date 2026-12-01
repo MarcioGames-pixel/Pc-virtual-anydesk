@@ -189,18 +189,16 @@ jobs:
           echo "IP Tailscale do runner:"
           tailscale ip -4
 
-          echo "Encaminhando TCP privado 5555 para o ADB local..."
-
+          echo "Configurando encaminhamento TCP privado..."
           sudo tailscale serve \
+            --bg \
             --tcp=5555 \
-            tcp://127.0.0.1:5555 \
-            --bg
+            tcp://127.0.0.1:5555
 
-          echo "Status do Tailscale Serve:"
+          echo "Status do encaminhamento:"
           tailscale serve status
 
-          echo "O ADB ficará disponível pelo IP Tailscale do runner."
-          echo "Não use Tailscale Funnel."
+          echo "ADB privado configurado!"
 
       - name: Iniciar noVNC
         run: |
