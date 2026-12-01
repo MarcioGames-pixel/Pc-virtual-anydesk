@@ -1,4 +1,3 @@
-
 name: Android 4.0.4 PT-BR Online
 
 on:
@@ -25,7 +24,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-      
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,7 +41,8 @@ jobs:
             pulseaudio \
             pulseaudio-utils \
             novnc \
-            websockify
+            websockify \
+            jq
 
       - name: Instalar Cloudflare Tunnel
         run: |
@@ -54,44 +54,50 @@ jobs:
 
           cloudflared --version
 
-      - name: Recuperar QCOW2 anterior
+      # Recupera o QCOW2 do artifact que você indicou
+      - name: Recuperar QCOW2 salvo no GitHub
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          PREVIOUS_RUN=$(gh run list \
-            --repo "$GITHUB_REPOSITORY" \
-            --workflow android-online.yml \
-            --status completed \
-            --limit 20 \
-            --json databaseId,conclusion \
-            --jq '[.[] | select(.conclusion=="success")][0].databaseId // empty')
+          mkdir -p previous
 
-          if [ -n "$PREVIOUS_RUN" ]; then
-            mkdir -p previous
+          echo "Baixando artifact Android-4.0.4-QCOW2..."
 
-            if gh run download "$PREVIOUS_RUN" \
-              --repo "$GITHUB_REPOSITORY" \
-              --name Android-4.0.4-QCOW2 \
-              --dir previous; then
+          gh run download 46463245340 \
+            --repo MarcioGames-pixel/Pc-virtual-anydesk \
+            --name Android-4.0.4-QCOW2 \
+            --dir previous
 
-              if [ -f previous/android404.qcow2 ]; then
-                cp previous/android404.qcow2 android404.qcow2
-                echo "Disco anterior recuperado."
-              fi
-            fi
+          if [ ! -f previous/android404.qcow2 ]; then
+            echo "ERRO: android404.qcow2 não encontrado!"
+            find previous -type f
+            exit 1
           fi
 
+          cp previous/android404.qcow2 android404.qcow2
+
+          echo "QCOW2 recuperado!"
+          qemu-img info android404.qcow2
+          qemu-img check android404.qcow2
+
+      # Só baixa o MediaFire se o QCOW2 não existir
       - name: Baixar Android 4.0.4 PT-BR
         if: ${{ success() }}
         run: |
           if [ ! -f android404.qcow2 ]; then
+            echo "QCOW2 não foi recuperado."
             echo "Baixando imagem..."
 
             curl -fL --retry 3 \
               -o android404.7z \
               "https://download2271.mediafire.com/slw3b9ra5q7goR3Cf9Qoumctppp-vQAe0c6rJMztE8Ddj2_DbHs1VBoZw8BFV4nasM5WnRfhKyG7tZfAssWCi3j7F02k113uE-fXMBoYxNdueeUIXtNFfV8Ga9ZiK5NFJGJX3JNJ-kdrYa501GpEHM4ihy6Dnj2bL-rkMcDVhkVa/3wnrmeonk0067xo/Android4.0.4ptbr500GB.7z"
 
-            7z t android404.7z
+            if ! 7z t android404.7z; then
+              echo "ERRO: O download não é um arquivo 7z válido."
+              file android404.7z
+              head -c 300 android404.7z | strings
+              exit 1
+            fi
 
             mkdir -p extracted
 
@@ -103,13 +109,15 @@ jobs:
             VHD="extracted/Android4.0.4ptbr.vhd"
 
             if [ ! -f "$VHD" ]; then
-              echo "VHD nao encontrado."
+              echo "VHD não encontrado."
               exit 1
             fi
 
             qemu-img info "$VHD"
             df -h .
 
+            # O arquivo .vhd desta imagem foi identificado
+            # anteriormente como QCOW2, apesar da extensão.
             qemu-img convert \
               -p \
               -f qcow2 \
@@ -120,6 +128,8 @@ jobs:
             echo "Verificando disco convertido..."
             qemu-img check android404.qcow2
             qemu-img info android404.qcow2
+          else
+            echo "Usando QCOW2 recuperado do artifact."
           fi
 
           qemu-img info android404.qcow2
@@ -184,8 +194,6 @@ jobs:
 
       - name: Iniciar noVNC
         run: |
-          mkdir -p /tmp/android-online
-
           nohup websockify \
             --web=/usr/share/novnc \
             6080 \
@@ -220,7 +228,7 @@ jobs:
           done
 
           if [ -z "$TUNNEL_URL" ]; then
-            echo "Tunnel HTTPS nao iniciou."
+            echo "Tunnel HTTPS não iniciou."
             cat cloudflared.log
             exit 1
           fi
@@ -350,7 +358,7 @@ jobs:
             <footer>
               Android 4.0.4 PT-BR<br>
               QEMU + KVM + noVNC<br>
-              Sessão temporária de até 6 horas
+              Sessão temporária
             </footer>
 
             <script>
@@ -390,9 +398,9 @@ jobs:
           echo "Tunnel: $TUNNEL_URL"
           echo "================================"
 
-      - name: Manter Android ligado por 5h50
+      - name: Manter Android ligado
         run: |
-          sleep 21000
+          sleep 19800
 
       - name: Finalizar Android
         if: always()
@@ -438,8 +446,7 @@ jobs:
 
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-      
+
     steps:
       - name: Criar pagina offline
         run: |
@@ -474,8 +481,8 @@ jobs:
             <div class="box">
               <h1>Android 4.0.4 PT-BR</h1>
               <h2>● Sessao offline</h2>
-              <p>O Android virtual nao esta em execucao neste momento.</p>
-              <p>Aguarde a proxima inicializacao programada.</p>
+              <p>O Android virtual não está em execução neste momento.</p>
+              <p>Aguarde a próxima inicialização programada.</p>
             </div>
           </body>
           </html>
@@ -490,5 +497,5 @@ jobs:
           path: public
 
       - name: Publicar pagina offline
+        id: deployment
         uses: actions/deploy-pages@v4
-        
