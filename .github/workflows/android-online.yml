@@ -1,8 +1,9 @@
 
-name: Android 4.0.4 PT-BR Online + ADB Privado
+name: Android 4.0.4 PT-BR Online
 
 on:
   workflow_dispatch:
+
   schedule:
     - cron: '0 12 * * *'
 
@@ -17,192 +18,174 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
 
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  online:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
 
     steps:
-      - name: Checkout
+
+      # 1. Baixar o repositório
+      - name: Baixar projeto
         uses: actions/checkout@v4
 
-      - name: Instalar dependencias
+      # 2. Instalar dependências
+      - name: Instalar dependências
         run: |
-          sudo apt update
-          sudo apt install -y \
+          sudo apt-get update
+
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             qemu-system-x86 \
             qemu-utils \
-            p7zip-full \
-            curl \
-            wget \
-            pulseaudio \
-            pulseaudio-utils \
             novnc \
             websockify \
-            jq \
-            android-tools-adb
+            pulseaudio \
+            pulseaudio-utils \
+            ffmpeg \
+            icecast2 \
+            curl \
+            wget \
+            unzip \
+            adb
 
+      # 3. Baixar cloudflared
       - name: Instalar Cloudflare Tunnel
         run: |
-          sudo wget -q \
+          wget -q \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-            -O /usr/local/bin/cloudflared
-          sudo chmod +x /usr/local/bin/cloudflared
+            -O cloudflared
+
+          chmod +x cloudflared
+          sudo mv cloudflared /usr/local/bin/cloudflared
+
           cloudflared --version
 
-      - name: Recuperar QCOW2 do Artifact
+      # 4. Recuperar o Android do Artifact anterior
+      - name: Baixar Android 4.0.4 salvo
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p previous
 
-          if gh run download 46463245340 \
+          gh run download 46463245340 \
             --repo MarcioGames-pixel/Pc-virtual-anydesk \
             --name Android-4.0.4-QCOW2 \
-            --dir previous; then
+            --dir previous
 
-            DISK=$(find previous -type f \
-              -name android404.qcow2 -print -quit)
+          echo "Arquivos baixados:"
+          find previous -type f
 
-            if [ -n "$DISK" ]; then
-              cp "$DISK" android404.qcow2
-              echo "QCOW2 recuperado do Artifact."
-            else
-              echo "O Artifact não contém android404.qcow2."
-            fi
-          else
-            echo "Não foi possível baixar o Artifact."
-            echo "Tentarei baixar a imagem original."
-          fi
+          IMAGE=$(find previous -type f \
+            \( -name "android404.qcow2" -o -name "*.qcow2" \) \
+            | head -n 1)
 
-          if [ -f android404.qcow2 ]; then
-            qemu-img info android404.qcow2
-            qemu-img check android404.qcow2
-          fi
-
-      - name: Baixar e converter imagem se necessário
-        run: |
-          if [ ! -f android404.qcow2 ]; then
-            echo "Baixando imagem Android 4.0.4 PT-BR..."
-
-            curl -fL --retry 3 \
-              -o android404.7z \
-              "https://download2271.mediafire.com/slw3b9ra5q7goR3Cf9Qoumctppp-vQAe0c6rJMztE8Ddj2_DbHs1VBoZw8BFV4nasM5WnRfhKyG7tZfAssWCi3j7F02k113uE-fXMBoYxNdueeUIXtNFfV8Ga9ZiK5NFJGJX3JNJ-kdrYa501GpEHM4ihy6Dnj2bL-rkMcDVhkVa/3wnrmeonk0067xo/Android4.0.4ptbr500GB.7z"
-
-            7z t android404.7z
-
-            mkdir -p extracted
-
-            7z e android404.7z \
-              -oextracted \
-              Android4.0.4ptbr.vhd \
-              -y
-
-            VHD="extracted/Android4.0.4ptbr.vhd"
-
-            if [ ! -f "$VHD" ]; then
-              echo "Arquivo VHD não encontrado."
-              exit 1
-            fi
-
-            qemu-img info "$VHD"
-
-            qemu-img convert \
-              -p \
-              -f qcow2 \
-              -O qcow2 \
-              "$VHD" \
-              android404.qcow2
-          fi
-
-          qemu-img info android404.qcow2
-          qemu-img check android404.qcow2
-
-      - name: Verificar KVM
-        run: |
-          if [ ! -e /dev/kvm ]; then
-            echo "KVM não está disponível neste runner."
+          if [ -z "$IMAGE" ]; then
+            echo "ERRO: android404.qcow2 não encontrado no Artifact."
             exit 1
           fi
 
-          sudo chmod 666 /dev/kvm
+          cp "$IMAGE" android404.qcow2
 
+          qemu-img info android404.qcow2
+
+      # 5. Entrar na rede privada Tailscale
       - name: Entrar na rede privada Tailscale
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
 
+      # 6. Preparar o PulseAudio
       - name: Iniciar PulseAudio
         run: |
-          export XDG_RUNTIME_DIR=/tmp/runtime-runner
-          mkdir -p "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
-
           pulseaudio --kill || true
 
-          pulseaudio \
-            --daemonize=yes \
-            --exit-idle-time=-1 \
-            --load="module-null-sink sink_name=virtual" \
-            --load="module-native-protocol-tcp auth-anonymous=1"
+          pulseaudio --start \
+            --exit-idle-time=-1
 
-          sleep 5
-          export PULSE_SERVER=127.0.0.1
-          pactl info
+          sleep 3
 
+          pactl load-module module-null-sink \
+            sink_name=virtual
+
+          pactl set-default-sink virtual
+
+          echo "Dispositivos de áudio:"
+          pactl list short sinks
+          pactl list short sources
+
+      # 7. Configurar Icecast
+      - name: Configurar servidor de áudio
+        run: |
+          sudo sed -i \
+            's#<source-password>hackme</source-password>#<source-password>androidaudio</source-password>#' \
+            /etc/icecast2/icecast.xml
+
+          sudo sed -i \
+            's#<relay-password>hackme</relay-password>#<relay-password>androidaudio</relay-password>#' \
+            /etc/icecast2/icecast.xml
+
+          sudo sed -i \
+            's#<admin-password>hackme</admin-password>#<admin-password>androidadmin</admin-password>#' \
+            /etc/icecast2/icecast.xml
+
+          sudo sed -i \
+            's/ENABLE=false/ENABLE=true/' \
+            /etc/default/icecast2
+
+          sudo service icecast2 start
+
+          sleep 3
+
+          sudo service icecast2 status
+
+      # 8. Iniciar Android no QEMU
       - name: Iniciar Android 4.0.4
         run: |
-          export PULSE_SERVER=127.0.0.1
+          if [ -e /dev/kvm ]; then
+            echo "KVM disponível."
+            ACCEL=(-enable-kvm -cpu host)
+          else
+            echo "KVM indisponível. Usando TCG."
+            ACCEL=(-accel tcg,thread=multi -cpu qemu32)
+          fi
 
-          nohup qemu-system-i386 \
-            -M pc,acpi=on \
-            -cpu core2duo \
-            -accel kvm \
+          nohup qemu-system-x86_64 \
+            "${ACCEL[@]}" \
+            -m 2048 \
             -smp 2 \
-            -m 2048M \
-            -vga std \
-            -device piix3-usb-uhci,id=uhci \
-            -device usb-tablet,bus=uhci.0 \
-            -device usb-kbd,bus=uhci.0 \
-            -netdev user,id=net0,dns=8.8.8.8,hostfwd=tcp:127.0.0.1:5555-:5555 \
-            -device e1000,netdev=net0 \
-            -audiodev pa,id=audio0,server=127.0.0.1 \
-            -device AC97,audiodev=audio0 \
             -drive file=android404.qcow2,format=qcow2,if=ide \
             -boot c \
+            -vga std \
+            -display none \
             -vnc 127.0.0.1:1 \
             -serial file:serial.log \
             -monitor none \
-            -name "Android 4.0.4 PT-BR" \
+            -audiodev pa,id=audio0 \
+            -device AC97,audiodev=audio0 \
+            -netdev user,id=net0,dns=8.8.8.8,hostfwd=tcp:127.0.0.1:5555-:5555 \
+            -device e1000,netdev=net0 \
             > qemu.log 2>&1 &
 
           echo $! > qemu.pid
 
-          sleep 20
+          echo "Aguardando QEMU iniciar..."
 
-          cat qemu.log
+          for i in $(seq 1 90); do
+            if (echo > /dev/tcp/127.0.0.1/5901) 2>/dev/null; then
+              echo "QEMU VNC iniciado."
+              break
+            fi
 
-          kill -0 "$(cat qemu.pid)"
-          
-      - name: Configurar ADB privado pelo Tailscale
-        run: |
-          echo "IP Tailscale do runner:"
-          tailscale ip -4
+            sleep 2
+          done
 
-          echo "Configurando encaminhamento TCP privado..."
-          sudo tailscale serve \
-            --bg \
-            --tcp=5555 \
-            tcp://127.0.0.1:5555
+          if ! kill -0 "$(cat qemu.pid)" 2>/dev/null; then
+            echo "QEMU falhou:"
+            cat qemu.log
+            exit 1
+          fi
 
-          echo "Status do encaminhamento:"
-          tailscale serve status
-
-          echo "ADB privado configurado!"
-
+      # 9. Iniciar noVNC
       - name: Iniciar noVNC
         run: |
           nohup websockify \
@@ -212,22 +195,50 @@ jobs:
             > novnc.log 2>&1 &
 
           echo $! > novnc.pid
-          sleep 5
-          kill -0 "$(cat novnc.pid)"
 
-      - name: Iniciar HTTPS Tunnel para noVNC
+          sleep 3
+
+      # 10. Iniciar transmissão MP3
+      - name: Iniciar transmissão de áudio
+        run: |
+          nohup ffmpeg \
+            -hide_banner \
+            -loglevel warning \
+            -f pulse \
+            -i virtual.monitor \
+            -ac 2 \
+            -ar 44100 \
+            -c:a libmp3lame \
+            -b:a 96k \
+            -content_type audio/mpeg \
+            -f mp3 \
+            icecast://source:androidaudio@127.0.0.1:8000/live.mp3 \
+            > audio.log 2>&1 &
+
+          echo $! > audio.pid
+
+          sleep 5
+
+          if ! kill -0 "$(cat audio.pid)" 2>/dev/null; then
+            echo "Erro ao iniciar FFmpeg:"
+            cat audio.log
+            exit 1
+          fi
+
+      # 11. Iniciar túnel da tela
+      - name: Criar túnel da tela
         run: |
           nohup cloudflared tunnel \
             --url http://127.0.0.1:6080 \
             --no-autoupdate \
-            > cloudflared.log 2>&1 &
+            > screen-tunnel.log 2>&1 &
 
-          echo $! > cloudflared.pid
+          echo $! > screen-tunnel.pid
 
           for i in $(seq 1 60); do
             TUNNEL_URL=$(grep -oE \
               'https://[-a-zA-Z0-9]+\.trycloudflare\.com' \
-              cloudflared.log | head -n 1 || true)
+              screen-tunnel.log | head -n 1 || true)
 
             if [ -n "$TUNNEL_URL" ]; then
               break
@@ -237,240 +248,321 @@ jobs:
           done
 
           if [ -z "$TUNNEL_URL" ]; then
-            echo "Tunnel HTTPS não iniciou."
-            cat cloudflared.log
+            cat screen-tunnel.log
             exit 1
           fi
 
           echo "TUNNEL_URL=$TUNNEL_URL" >> "$GITHUB_ENV"
-          echo "Tunnel noVNC: $TUNNEL_URL"
 
+          echo "Tela:"
+          echo "$TUNNEL_URL"
+
+      # 12. Iniciar túnel do áudio
+      - name: Criar túnel do áudio
+        run: |
+          nohup cloudflared tunnel \
+            --url http://127.0.0.1:8000 \
+            --no-autoupdate \
+            > audio-tunnel.log 2>&1 &
+
+          echo $! > audio-tunnel.pid
+
+          for i in $(seq 1 60); do
+            AUDIO_URL=$(grep -oE \
+              'https://[-a-zA-Z0-9]+\.trycloudflare\.com' \
+              audio-tunnel.log | head -n 1 || true)
+
+            if [ -n "$AUDIO_URL" ]; then
+              break
+            fi
+
+            sleep 2
+          done
+
+          if [ -z "$AUDIO_URL" ]; then
+            cat audio-tunnel.log
+            exit 1
+          fi
+
+          echo "AUDIO_URL=$AUDIO_URL" >> "$GITHUB_ENV"
+
+          echo "Áudio:"
+          echo "$AUDIO_URL"
+
+      # 13. Publicar ADB pela rede privada
+      - name: Ativar acesso ADB pelo Tailscale
+        run: |
+          sudo tailscale serve \
+            --bg \
+            --tcp //127.0.0.1:5555
+
+          echo "IP Tailscale:"
+          tailscale ip -4
+
+          echo "Serviços Tailscale:"
+          tailscale serve status
+
+      # 14. Criar página HTML
       - name: Criar página Android
         run: |
           mkdir -p public
 
-          cat > public/index.html <<HTML
+          cat > public/index.html <<EOF
           <!DOCTYPE html>
           <html lang="pt-BR">
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
+
             <title>Android 4.0.4 PT-BR Online</title>
+
             <style>
-              * { box-sizing: border-box; }
+              * {
+                box-sizing: border-box;
+              }
+
               body {
                 margin: 0;
-                background: #101827;
+                padding: 20px;
+                background: #111827;
                 color: white;
                 font-family: Arial, sans-serif;
+                text-align: center;
               }
-              header {
-                padding: 18px;
-                background: #172554;
+
+              h1 {
+                font-size: 25px;
               }
-              header h1 {
-                margin: 0;
-                font-size: 22px;
-              }
-              header p {
-                color: #cbd5e1;
-                font-size: 13px;
-              }
-              main { padding: 12px; }
-              .toolbar {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 8px;
-                margin-bottom: 12px;
-              }
-              button {
-                padding: 11px 15px;
-                background: #2563eb;
-                color: white;
-                border: 0;
-                border-radius: 6px;
-              }
+
               .screen {
                 width: 100%;
-                height: calc(100vh - 175px);
-                min-height: 350px;
+                max-width: 1100px;
+                height: 650px;
+                margin: 20px auto;
                 background: black;
-                border: 1px solid #334155;
+                border: 2px solid #374151;
                 border-radius: 8px;
                 overflow: hidden;
               }
+
               iframe {
                 width: 100%;
                 height: 100%;
                 border: 0;
               }
-              footer {
-                padding: 15px;
-                text-align: center;
-                color: #94a3b8;
-                font-size: 12px;
+
+              .audio-player {
+                width: 100%;
+                max-width: 700px;
+                margin: 20px auto;
+                padding: 18px;
+                background: #1f2937;
+                border-radius: 10px;
               }
-              @media(max-width:600px) {
-                .screen { height: calc(100dvh - 190px); }
+
+              .audio-player audio {
+                width: 100%;
+              }
+
+              .info {
+                color: #9ca3af;
+                font-size: 13px;
+              }
+
+              a {
+                color: #93c5fd;
+              }
+
+              @media (max-width: 600px) {
+                body {
+                  padding: 8px;
+                }
+
+                .screen {
+                  height: 450px;
+                }
               }
             </style>
           </head>
+
           <body>
-            <header>
-              <h1>Android 4.0.4 PT-BR</h1>
-              <p>Android Online - QEMU + noVNC</p>
-            </header>
 
-            <main>
-              <div class="toolbar">
-                <button onclick="reconnect()">Reconectar</button>
-                <button onclick="fullscreen()">Tela cheia</button>
-              </div>
+            <h1>Android 4.0.4 PT-BR Online</h1>
 
-              <div class="screen" id="screen">
-                <iframe id="android"
-                  src="${TUNNEL_URL}/vnc.html?autoconnect=true&resize=scale"
-                  allow="fullscreen"
-                  allowfullscreen>
-                </iframe>
-              </div>
-            </main>
+            <p>Máquina virtual Android com acesso remoto.</p>
 
-            <footer>
-              Android 4.0.4 PT-BR<br>
-              Sessão temporária do GitHub Actions
-            </footer>
+            <div class="screen">
+              <iframe
+                src="$TUNNEL_URL/vnc.html?autoconnect=true&resize=scale"
+                allow="autoplay"
+                allowfullscreen>
+              </iframe>
+            </div>
 
-            <script>
-              const tunnel = "${TUNNEL_URL}";
+            <section class="audio-player">
+              <h2>Som do Android</h2>
 
-              function reconnect() {
-                document.getElementById("android").src =
-                  tunnel + "/vnc.html?autoconnect=true&resize=scale";
-              }
+              <audio controls preload="none">
+                <source src="$AUDIO_URL/live.mp3" type="audio/mpeg">
+                Seu navegador não suporta áudio.
+              </audio>
 
-              function fullscreen() {
-                document.getElementById("screen").requestFullscreen();
-              }
-            </script>
+              <p class="info">
+                Se não ouvir automaticamente, pressione Play.
+              </p>
+            </section>
+
+            <p class="info">
+              Tela: noVNC | Áudio: MP3
+            </p>
+
           </body>
           </html>
-          HTML
+          EOF
 
+          echo "Página criada."
+          ls -lh public/index.html
+
+      # 15. Preparar GitHub Pages
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Preparar página
+      # 16. Enviar página
+      - name: Enviar arquivos para Pages
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
 
-      - name: Publicar GitHub Pages
+      # 17. Publicar
+      - name: Publicar Android Online
         id: deployment
         uses: actions/deploy-pages@v4
 
-      - name: Mostrar endereços
+      # 18. Mostrar endereços
+      - name: Mostrar conexões
         run: |
-          echo "Android 4.0.4 PT-BR"
-          echo "Página: ${{ steps.deployment.outputs.page_url }}"
-          echo "noVNC: $TUNNEL_URL"
-          echo "ADB privado: veja o IP Tailscale acima"
+          echo "================================"
+          echo "ANDROID 4.0.4 PT-BR"
+          echo "================================"
 
-      - name: Manter Android ligado
-        run: sleep 19800
+          echo "GitHub Pages:"
+          echo "${{ steps.deployment.outputs.page_url }}"
 
-      - name: Finalizar serviços
+          echo "Tailscale:"
+          tailscale ip -4
+
+          echo "================================"
+
+      # 19. Manter a máquina ligada
+      - name: Manter Android online
+        run: |
+          echo "Android ficará online por aproximadamente 5h30."
+
+          sleep 19800
+
+      # 20. Encerrar serviços
+      - name: Encerrar serviços
         if: always()
         run: |
-          sudo tailscale serve reset || true
+          for FILE in \
+            qemu.pid \
+            novnc.pid \
+            audio.pid \
+            screen-tunnel.pid \
+            audio-tunnel.pid
+          do
+            if [ -f "$FILE" ]; then
+              kill "$(cat "$FILE")" 2>/dev/null || true
+            fi
+          done
 
-          if [ -f qemu.pid ]; then
-            kill "$(cat qemu.pid)" || true
-          fi
-
-          if [ -f novnc.pid ]; then
-            kill "$(cat novnc.pid)" || true
-          fi
-
-          if [ -f cloudflared.pid ]; then
-            kill "$(cat cloudflared.pid)" || true
-          fi
-
-          killall qemu-system-i386 || true
-          killall cloudflared || true
+          sudo service icecast2 stop || true
           pulseaudio --kill || true
 
-      - name: Verificar QCOW2
-        if: always()
+          echo "Serviços encerrados."
+
+      # 21. Logs em caso de erro
+      - name: Mostrar logs
+        if: failure()
         run: |
-          if [ -f android404.qcow2 ]; then
-            qemu-img check android404.qcow2 || true
-            qemu-img info android404.qcow2
-            ls -lh android404.qcow2
-          fi
+          echo "===== QEMU ====="
+          cat qemu.log 2>/dev/null || true
 
-      - name: Salvar QCOW2 no Artifact
-        if: always() && hashFiles('android404.qcow2') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: Android-4.0.4-QCOW2
-          path: android404.qcow2
-          retention-days: 7
-          compression-level: 0
+          echo "===== AUDIO ====="
+          cat audio.log 2>/dev/null || true
 
+          echo "===== ICECAST ====="
+          sudo tail -50 /var/log/icecast2/error.log 2>/dev/null || true
+
+          echo "===== NO VNC ====="
+          cat novnc.log 2>/dev/null || true
+
+          echo "===== TUNNEL SCREEN ====="
+          cat screen-tunnel.log 2>/dev/null || true
+
+          echo "===== TUNNEL AUDIO ====="
+          cat audio-tunnel.log 2>/dev/null || true
+
+          echo "===== SERIAL ====="
+          cat serial.log 2>/dev/null || true
+
+  # Publicar página offline quando a sessão terminar
   offline:
-    needs: android
+    needs: online
     if: always()
     runs-on: ubuntu-latest
 
-    environment:
-      name: github-pages
-
     steps:
+
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
+
       - name: Criar página offline
         run: |
           mkdir -p public
 
-          cat > public/index.html <<'HTML'
+          cat > public/index.html <<'EOF'
           <!DOCTYPE html>
           <html lang="pt-BR">
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Android 4.0.4 - Offline</title>
+            <title>Android 4.0.4 PT-BR</title>
+
             <style>
               body {
-                background: #101827;
+                background: #111827;
                 color: white;
                 font-family: Arial, sans-serif;
                 text-align: center;
-                padding: 60px 15px;
+                padding: 50px 15px;
               }
+
               .box {
-                max-width: 500px;
+                max-width: 550px;
                 margin: auto;
-                padding: 30px;
-                background: #1e293b;
-                border-radius: 12px;
+                padding: 25px;
+                background: #1f2937;
+                border-radius: 10px;
               }
-              p { color: #cbd5e1; }
             </style>
           </head>
+
           <body>
             <div class="box">
               <h1>Android 4.0.4 PT-BR</h1>
               <h2>Sessão offline</h2>
-              <p>O Android virtual não está em execução.</p>
-              <p>Inicie o workflow para ligar novamente.</p>
+              <p>A máquina virtual está desligada no momento.</p>
+              <p>Inicie novamente o workflow pelo GitHub Actions.</p>
             </div>
           </body>
           </html>
-          HTML
+          EOF
 
-      - name: Configurar Pages
-        uses: actions/configure-pages@v5
-
-      - name: Preparar página offline
+      - name: Enviar página offline
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
