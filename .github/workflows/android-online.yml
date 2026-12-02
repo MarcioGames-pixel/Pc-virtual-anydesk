@@ -19,9 +19,13 @@ concurrency:
 
 jobs:
 
-  online:
+    online:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
 
@@ -522,11 +526,14 @@ jobs:
           echo "===== SERIAL ====="
           cat serial.log 2>/dev/null || true
 
-  # Publicar página offline quando a sessão terminar
-  offline:
-    needs: online
-    if: always()
-    runs-on: ubuntu-latest
+        # Publicar página offline quando a sessão terminar
+          offline:
+           needs: online
+           if: always()
+           runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
 
     steps:
 
