@@ -303,12 +303,14 @@ jobs:
           echo "Áudio:"
           echo "$AUDIO_URL"
 
+      
       # 13. Publicar ADB pela rede privada
       - name: Ativar acesso ADB pelo Tailscale
         run: |
           sudo tailscale serve \
             --bg \
-            --tcp //127.0.0.1:5555
+            --tcp=5555 \
+            tcp://127.0.0.1:5555
 
           echo "IP Tailscale:"
           tailscale ip -4
