@@ -18,8 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-
-    online:
+  online:
     runs-on: ubuntu-latest
     timeout-minutes: 350
 
@@ -28,7 +27,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-
       # 1. Baixar o repositório
       - name: Baixar projeto
         uses: actions/checkout@v4
@@ -146,25 +144,25 @@ jobs:
       - name: Iniciar Android 4.0.4
         run: |
           if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-           if qemu-system-x86_64 \
-          -enable-kvm \
-          -cpu host \
-           -m 256 \
-            -display none \
+            if qemu-system-x86_64 \
+              -enable-kvm \
+              -cpu host \
+              -m 256 \
+              -display none \
               -nodefaults \
-             -S \
-            -qmp stdio \
-            </dev/null >/tmp/kvm-test.log 2>&1; then
+              -S \
+              -qmp stdio \
+              </dev/null >/tmp/kvm-test.log 2>&1; then
 
-            echo "KVM disponível e funcionando."
-          ACCEL=(-enable-kvm -cpu host)
+              echo "KVM disponível e funcionando."
+              ACCEL=(-enable-kvm -cpu host)
+            else
+              echo "KVM detectado, mas sem permissão. Usando TCG."
+              ACCEL=(-accel tcg,thread=multi -cpu qemu32)
+            fi
           else
-          echo "KVM detectado, mas sem permissão. Usando TCG."
-          ACCEL=(-accel tcg,thread=multi -cpu qemu32)
-          fi
-          else
-          echo "KVM indisponível. Usando TCG."
-          ACCEL=(-accel tcg,thread=multi -cpu qemu32)
+            echo "KVM indisponível. Usando TCG."
+            ACCEL=(-accel tcg,thread=multi -cpu qemu32)
           fi
 
           nohup qemu-system-x86_64 \
@@ -307,7 +305,6 @@ jobs:
           echo "Áudio:"
           echo "$AUDIO_URL"
 
-      
       # 13. Publicar ADB pela rede privada
       - name: Ativar acesso ADB pelo Tailscale
         run: |
@@ -526,17 +523,16 @@ jobs:
           echo "===== SERIAL ====="
           cat serial.log 2>/dev/null || true
 
-        # Publicar página offline quando a sessão terminar
-          offline:
-           needs: online
-           if: always()
-           runs-on: ubuntu-latest
+  # Publicar página offline quando a sessão terminar
+  offline:
+    needs: online
+    if: always()
+    runs-on: ubuntu-latest
 
     environment:
       name: github-pages
 
     steps:
-
       - name: Baixar projeto
         uses: actions/checkout@v4
 
