@@ -163,27 +163,30 @@ jobs:
             -accel kvm \
             -smp 2 \
             -m 2048M \
-            -vga vmware \
+            -vga std \
             -device piix3-usb-uhci,id=uhci \
             -device usb-tablet,bus=uhci.0 \
             -device usb-kbd,bus=uhci.0 \
             -netdev user,id=net0,dns=8.8.8.8,hostfwd=tcp:127.0.0.1:5555-:5555 \
-            -device rtl8139,netdev=net0 \
+            -device e1000,netdev=net0 \
             -audiodev pa,id=audio0,server=127.0.0.1 \
             -device AC97,audiodev=audio0 \
             -drive file=android404.qcow2,format=qcow2,if=ide \
             -boot c \
             -vnc 127.0.0.1:1 \
+            -serial file:serial.log \
             -monitor none \
             -name "Android 4.0.4 PT-BR" \
             > qemu.log 2>&1 &
 
           echo $! > qemu.pid
+
           sleep 20
 
           cat qemu.log
-          kill -0 "$(cat qemu.pid)"
 
+          kill -0 "$(cat qemu.pid)"
+          
       - name: Configurar ADB privado pelo Tailscale
         run: |
           echo "IP Tailscale do runner:"
