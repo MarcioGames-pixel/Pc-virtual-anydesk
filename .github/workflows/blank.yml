@@ -1,4 +1,5 @@
-name: Windows VM Docker + Bore
+
+name: Windows VM Docker + Cloudflare Tunnel
 
 on:
   workflow_dispatch:
@@ -9,7 +10,8 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Baixar repositório
+        uses: actions/checkout@v4
 
       - name: Atualizar pacotes
         run: |
@@ -25,54 +27,56 @@ jobs:
         run: |
           mkdir -p dockercomp
           cd dockercomp
+
           wget -O Win10VLqL.yml \
             https://raw.githubusercontent.com/VLqL069/Win10/7a57fa82a99c1cf3cfaeed17a629d0856061692e/Win10VLqL.yml
 
-      - name: Instalar Bore
+      - name: Instalar Cloudflared
         run: |
-          wget -O bore.tar.gz https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-unknown-linux-musl.tar.gz
-          tar -xzf bore.tar.gz
-          chmod +x bore
-          sudo mv bore /usr/local/bin/bore
-          bore --version
+          wget -O cloudflared \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
 
-      - name: Iniciar Bore com reconexão
-        shell: bash
-        run: |
-          for attempt in 1 2 3 4 5; do
-            echo "Tentativa $attempt/5"
+          chmod +x cloudflared
+          sudo mv cloudflared /usr/local/bin/cloudflared
 
-            timeout 90s bore local 8006 --to bore.pub \
-              > bore.log 2>&1 &
-
-            BORE_PID=$!
-
-            for i in {1..45}; do
-              if ! kill -0 "$BORE_PID" 2>/dev/null; then
-                break
-              fi
-
-              if grep -qi "listening" bore.log; then
-                echo "Bore conectado!"
-                cat bore.log
-                wait "$BORE_PID"
-                break
-              fi
-
-              sleep 2
-            done
-
-            kill "$BORE_PID" 2>/dev/null || true
-            wait "$BORE_PID" 2>/dev/null || true
-
-            cat bore.log
-            sleep 10
-          done
-
-          echo "Falha ao conectar Bore."
-          exit 1
+          cloudflared --version
 
       - name: Iniciar VM Windows
         run: |
           cd dockercomp
-          docker compose -f Win10VLqL.yml up
+          docker compose -f Win10VLqL.yml up -d
+
+      - name: Verificar interface da VM
+        shell: bash
+        run: |
+          echo "Aguardando a interface web na porta 8006..."
+
+          FOUND=0
+
+          for i in {1..60}; do
+            if curl -sS --connect-timeout 2 \
+              http://127.0.0.1:8006/ -o /dev/null; then
+              echo "Interface disponível!"
+              FOUND=1
+              break
+            fi
+
+            sleep 5
+          done
+
+          if [ "$FOUND" -ne 1 ]; then
+            echo "A interface não respondeu na porta 8006."
+            docker ps
+            docker compose -f dockercomp/Win10VLqL.yml logs --tail=100
+            exit 1
+          fi
+
+      - name: Iniciar Cloudflare Tunnel
+        shell: bash
+        run: |
+          echo "Criando túnel público..."
+
+          cloudflared tunnel \
+            --no-autoupdate \
+            --url http://127.0.0.1:8006
+            
