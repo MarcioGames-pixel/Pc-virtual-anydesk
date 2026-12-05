@@ -36,44 +36,40 @@ jobs:
           sudo mv bore /usr/local/bin/bore
           bore --version
 
-      - name: Iniciar Bore (tentativa 1 e 2)
+      - name: Iniciar Bore com reconexão
         shell: bash
         run: |
-          for attempt in 1 2; do
-            echo "Iniciando Bore - tentativa $attempt..."
+          for attempt in 1 2 3 4 5; do
+            echo "Tentativa $attempt/5"
 
-            pkill -f "bore local 8006" || true
-            sleep 2
+            timeout 90s bore local 8006 --to bore.pub \
+              > bore.log 2>&1 &
 
-            bore local 8006 --to bore.pub > bore.log 2>&1 &
             BORE_PID=$!
 
-            echo "PID: $BORE_PID"
-
-            for i in {1..30}; do
+            for i in {1..45}; do
               if ! kill -0 "$BORE_PID" 2>/dev/null; then
-                echo "Bore encerrou inesperadamente."
                 break
               fi
 
               if grep -qi "listening" bore.log; then
-                echo "Bore iniciado!"
+                echo "Bore conectado!"
                 cat bore.log
-                exit 0
+                wait "$BORE_PID"
+                break
               fi
 
               sleep 2
             done
 
-            echo "Tentativa $attempt falhou:"
-            cat bore.log
-
             kill "$BORE_PID" 2>/dev/null || true
             wait "$BORE_PID" 2>/dev/null || true
-            sleep 5
+
+            cat bore.log
+            sleep 10
           done
 
-          echo "Não foi possível iniciar o Bore após 2 tentativas."
+          echo "Falha ao conectar Bore."
           exit 1
 
       - name: Iniciar VM Windows
