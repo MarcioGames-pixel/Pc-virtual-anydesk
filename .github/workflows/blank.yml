@@ -36,9 +36,45 @@ jobs:
           sudo mv bore /usr/local/bin/bore
           bore --version
 
-      - name: Iniciar Bore
+      - name: Iniciar Bore (tentativa 1 e 2)
+        shell: bash
         run: |
-          bore local 8006 --to bore.pub &
+          for attempt in 1 2; do
+            echo "Iniciando Bore - tentativa $attempt..."
+
+            pkill -f "bore local 8006" || true
+            sleep 2
+
+            bore local 8006 --to bore.pub > bore.log 2>&1 &
+            BORE_PID=$!
+
+            echo "PID: $BORE_PID"
+
+            for i in {1..30}; do
+              if ! kill -0 "$BORE_PID" 2>/dev/null; then
+                echo "Bore encerrou inesperadamente."
+                break
+              fi
+
+              if grep -qi "listening" bore.log; then
+                echo "Bore iniciado!"
+                cat bore.log
+                exit 0
+              fi
+
+              sleep 2
+            done
+
+            echo "Tentativa $attempt falhou:"
+            cat bore.log
+
+            kill "$BORE_PID" 2>/dev/null || true
+            wait "$BORE_PID" 2>/dev/null || true
+            sleep 5
+          done
+
+          echo "Não foi possível iniciar o Bore após 2 tentativas."
+          exit 1
 
       - name: Iniciar VM Windows
         run: |
